@@ -15,6 +15,18 @@
  * Resy links whose city slug isn't in this city are rejected (sites often
  * link a sister restaurant in another city).
  *
+ * Every new link is checked before it's saved (see "Link checks"), because
+ * sites often still embed a widget for a venue that left the platform
+ * (2026-11-28: 83 dead or wrong links had to be cleared from prod):
+ *   - Resy: the venue must exist on Resy's API and sit within MAX_LINK_METERS.
+ *   - OpenTable: the page must load, not say "Not available on OpenTable" or
+ *     "permanently closed", and its JSON-LD geo must be within MAX_LINK_METERS.
+ *     A blocked page (403) can't be verified, so the link is skipped.
+ *   - Tock: the page must not redirect away (dead slugs land on the homepage).
+ * Rejections are logged with ✗ and not saved.
+ *
+ *   IDS=<id>,<id> limits the run to those restaurants (e.g. to re-check a few).
+ *
  * Only fills empty columns, never overwrites. OpenTable is mostly found via
  * the website; `backfill-opentable.ts` (headed browser) is the fallback.
  */
@@ -30,7 +42,9 @@ const CITY = process.env.CITY ?? 'bay';
 const DRY_RUN = process.env.DRY_RUN === '1';
 const LIMIT = process.env.LIMIT ? Number(process.env.LIMIT) : Infinity;
 const CONCURRENCY = Number(process.env.CONCURRENCY ?? 4);
+const IDS = process.env.IDS ? process.env.IDS.split(',').map((s) => s.trim()).filter(Boolean) : null;
 const MAX_RESY_METERS = 400;
+const MAX_LINK_METERS = 400;
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const RESY_API_KEY = 'VbWk7s3L4KiK5fzlO7JD3Q5EYolJI7n5';
 const RESY_HEADERS = {
@@ -251,6 +265,66 @@ async function searchResy(row: Row): Promise<Links> {
   return {};
 }
 
+// ---------- Link checks ----------
+
+type Check = { ok: true; resyVenueId?: string } | { ok: false; why: string };
+
+function tooFar(row: Row, lat: unknown, lng: unknown): string | null {
+  if (row.latitude == null || row.longitude == null || typeof lat !== 'number' || typeof lng !== 'number' || (!lat && !lng)) return null;
+  const d = meters(row.latitude, row.longitude, lat, lng);
+  return d > MAX_LINK_METERS ? `${Math.round(d)} m from the restaurant` : null;
+}
+
+async function checkResy(url: string, row: Row): Promise<Check> {
+  const m = url.match(/resy\.com\/cities\/([^/?#]+)\/venues\/([^/?#]+)/);
+  if (!m) return { ok: false, why: 'unparseable Resy URL' };
+  try {
+    const res = await fetch(`https://api.resy.com/3/venue?url_slug=${encodeURIComponent(m[2])}&location=${encodeURIComponent(m[1])}`, {
+      headers: RESY_HEADERS,
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) return { ok: false, why: `not on Resy (HTTP ${res.status})` };
+    const v = (await res.json()) as { name?: string; id?: { resy?: number }; location?: { latitude?: number; longitude?: number } };
+    const far = tooFar(row, v.location?.latitude, v.location?.longitude);
+    if (far) return { ok: false, why: `Resy venue "${v.name}" is ${far}` };
+    return { ok: true, resyVenueId: v.id?.resy ? String(v.id.resy) : undefined };
+  } catch (e) {
+    return { ok: false, why: `Resy check failed: ${(e as Error).message}` };
+  }
+}
+
+async function checkPage(browser: Browser, kind: 'opentable' | 'tock', url: string, row: Row): Promise<Check> {
+  const context = await browser.newContext({ userAgent: UA });
+  const page = await context.newPage();
+  try {
+    const res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+    await page.waitForTimeout(2_000);
+    const status = res?.status() ?? 0;
+    if (status >= 400) return { ok: false, why: status === 403 || status === 429 ? `blocked (HTTP ${status}), can't verify` : `HTTP ${status}` };
+    const final = new URL(page.url());
+    const html = await page.content();
+    if (kind === 'tock') {
+      const want = new URL(url).pathname.split('/').filter(Boolean)[0];
+      const got = final.pathname.split('/').filter(Boolean)[0];
+      if (want !== got) return { ok: false, why: `redirects to ${page.url()}` };
+      if (/Just a moment/i.test(await page.title())) return { ok: false, why: "Cloudflare challenge, can't verify" };
+      return { ok: true };
+    }
+    if (/Not available on OpenTable/.test(html)) return { ok: false, why: 'Not available on OpenTable' };
+    if (/This restaurant is permanently closed/i.test(html) || /"permanentlyClosed":true/.test(html)) return { ok: false, why: 'permanently closed' };
+    if (/"acceptsReservations":false/.test(html)) return { ok: false, why: 'does not take reservations' };
+    if (!/opentable\.com$/.test(final.hostname) || !/^\/(r|restaurant)\//.test(final.pathname)) return { ok: false, why: `redirects to ${page.url()}` };
+    const geo = html.match(/"geo":\{"@type":"GeoCoordinates","latitude":(-?[\d.]+),"longitude":(-?[\d.]+)/);
+    const far = geo ? tooFar(row, Number(geo[1]), Number(geo[2])) : null;
+    if (far) return { ok: false, why: `OpenTable page is ${far}` };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, why: `page check failed: ${(e as Error).message.split('\n')[0]}` };
+  } finally {
+    await context.close();
+  }
+}
+
 // ---------- Main ----------
 
 async function save(id: string, l: Links): Promise<void> {
@@ -279,27 +353,51 @@ async function main() {
     FROM xhs_restaurants
     WHERE city = ${CITY} AND is_available_this_week = 1
       AND (resy_booking_url IS NULL OR opentable_booking_url IS NULL OR tock_booking_url IS NULL)
+      AND (${IDS}::text[] IS NULL OR id::text = ANY(${IDS}::text[]))
     ORDER BY total_likes DESC
   `) as Row[]).slice(0, LIMIT);
   console.log(`[booking-links] city=${CITY}${DRY_RUN ? ' (dry run)' : ''} rows=${rows.length}`);
 
   const browser = await chromium.launch({ headless: true, channel: 'chrome' });
-  const counts = { resy_site: 0, resy_search: 0, opentable: 0, tock: 0, any: 0, none: 0 };
+  const counts = { resy_site: 0, resy_search: 0, opentable: 0, tock: 0, any: 0, none: 0, rejected: 0 };
   let next = 0;
   async function worker() {
     while (next < rows.length) {
       const row = rows[next++];
+      const label = row.google_display_name ?? row.restaurant_name;
+      const reject = (platform: string, url: string, why: string) => {
+        counts.rejected++;
+        console.log(`✗ ${label}  ${platform} ${url}: ${why}`);
+      };
       const site = row.website_url ? await scanWebsite(browser, row.website_url) : {};
       if (!site.resy && site.resyVenueId) site.resy = await resolveResyVenue(site.resyVenueId);
       if (!site.resy) delete site.resyVenueId;
       const found: Links = { ...site };
+      // Only links that would fill an empty column are checked; save() never overwrites.
+      if (found.resy && !row.resy_booking_url) {
+        const c = await checkResy(found.resy, row);
+        if (c.ok) found.resyVenueId ??= c.resyVenueId;
+        else { reject('resy', found.resy, c.why); delete found.resy; delete found.resyVenueId; }
+      }
       if (!found.resy && !row.resy_booking_url) {
         const r = await searchResy(row);
-        if (r.resy) { Object.assign(found, r); counts.resy_search++; }
-      } else if (site.resy) counts.resy_site++;
+        if (r.resy) {
+          const c = await checkResy(r.resy, row);
+          if (c.ok) { Object.assign(found, r); counts.resy_search++; } else reject('resy', r.resy, c.why);
+        }
+      } else if (found.resy) counts.resy_site++;
+      for (const kind of ['opentable', 'tock'] as const) {
+        const url = found[kind];
+        if (!url || row[`${kind}_booking_url`]) continue;
+        const c = await checkPage(browser, kind, url, row);
+        if (!c.ok) {
+          reject(kind, url, c.why);
+          delete found[kind];
+          if (kind === 'opentable') delete found.opentableRid;
+        }
+      }
       if (found.opentable) counts.opentable++;
       if (found.tock) counts.tock++;
-      const label = row.google_display_name ?? row.restaurant_name;
       if (found.resy || found.opentable || found.tock) {
         counts.any++;
         console.log(`✓ ${label}  ${[found.resy, found.opentable, found.tock].filter(Boolean).join('  ')}`);
