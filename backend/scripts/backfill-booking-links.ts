@@ -269,6 +269,8 @@ async function searchResy(row: Row): Promise<Links> {
 
 type Check = { ok: true; resyVenueId?: string } | { ok: false; why: string };
 
+const OT_NON_VENUE = new Set(['', 's', 'search', 'start', 'metro', 'region', 'neighborhood', 'landmark', 'cuisine', 'c']);
+
 function tooFar(row: Row, lat: unknown, lng: unknown): string | null {
   if (row.latitude == null || row.longitude == null || typeof lat !== 'number' || typeof lng !== 'number' || (!lat && !lng)) return null;
   const d = meters(row.latitude, row.longitude, lat, lng);
@@ -313,7 +315,10 @@ async function checkPage(browser: Browser, kind: 'opentable' | 'tock', url: stri
     if (/Not available on OpenTable/.test(html)) return { ok: false, why: 'Not available on OpenTable' };
     if (/This restaurant is permanently closed/i.test(html) || /"permanentlyClosed":true/.test(html)) return { ok: false, why: 'permanently closed' };
     if (/"acceptsReservations":false/.test(html)) return { ok: false, why: 'does not take reservations' };
-    if (!/opentable\.com$/.test(final.hostname) || !/^\/(r|restaurant)\//.test(final.pathname)) return { ok: false, why: `redirects to ${page.url()}` };
+    // Old /restaurant/profile/<rid> links now redirect to root slugs (/aquavit), which are fine;
+    // a redirect to the homepage or a search / listing page means the venue is gone.
+    const firstSeg = final.pathname.split('/').filter(Boolean)[0] ?? '';
+    if (!/opentable\.com$/.test(final.hostname) || OT_NON_VENUE.has(firstSeg)) return { ok: false, why: `redirects to ${page.url()}` };
     const geo = html.match(/"geo":\{"@type":"GeoCoordinates","latitude":(-?[\d.]+),"longitude":(-?[\d.]+)/);
     const far = geo ? tooFar(row, Number(geo[1]), Number(geo[2])) : null;
     if (far) return { ok: false, why: `OpenTable page is ${far}` };
