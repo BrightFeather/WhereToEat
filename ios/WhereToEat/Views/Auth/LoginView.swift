@@ -255,9 +255,9 @@ struct LoginView: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "g.circle.fill")
-                    .font(.title3)
-                Text("Continue with Google")
-                    .font(.headline)
+                    .font(.system(size: 20, weight: .semibold))
+                Text("Sign in with Google")
+                    .font(.system(size: 19, weight: .semibold))
             }
             .foregroundColor(.primary)
             .frame(maxWidth: .infinity)

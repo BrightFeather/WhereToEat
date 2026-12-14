@@ -98,7 +98,7 @@ User-scoped tables are defined in `backend/scripts/migrate.ts` (SQLite) and `bac
 
 ### Sign-in providers
 
-`LoginView` shows **Sign in with Apple** (native `ASAuthorizationController`) and **Continue with Google** (`GoogleSignIn-iOS` SDK 7.x via SPM, `GoogleSignInIntegration.swift`), then "Continue as guest". Settings → Account shows "Sign in with Apple or Google" for guests, which re-opens the same login gate.
+`LoginView` shows **Sign in with Apple** (native `ASAuthorizationController`) and **Sign in with Google** (`GoogleSignIn-iOS` SDK 7.x via SPM, `GoogleSignInIntegration.swift`; wording matched to Apple's button 2026-12-15, was "Continue with Google"), then "Continue as guest". Settings → Account shows "Sign in with Apple or Google" for guests, which re-opens the same login gate.
 
 Both providers end in the same exchange: `AuthService.exchange(provider:idToken:displayName:)` → `POST /api/auth/login { provider, idToken, anonymousUserId, displayName? }`. The backend verifies the token against the provider's JWKS, upserts the `users` row (by `apple_sub` / `google_sub`), migrates `user_reservations` + `user_favorites` from `anonymousUserId` to the verified id, and returns `{userId, displayName, email, emailVerified, provider}`. iOS swaps the Keychain id for `userId` and sets `AuthService.state = .authenticated(…, provider: "apple" | "google")`.
 
