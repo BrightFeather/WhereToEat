@@ -85,6 +85,21 @@ final class AuthService: NSObject, ObservableObject {
         state = .anonymous
     }
 
+    // MARK: - Delete account
+
+    /// Apple Guideline 5.1.1(v): deletes the account's server-side data
+    /// (reservations, favorites, blocks, the user row itself) for whichever
+    /// id is currently active — anonymous or signed-in, `DELETE /api/user/ensure`
+    /// scopes by `X-User-Id` either way. On success, resets local state the
+    /// same way `signOut()` does so the device returns to a fresh anonymous
+    /// identity rather than keep pinging the backend with a deleted id.
+    func deleteAccount() async throws {
+        _ = try await api.request(Endpoint.userDeleteAccount, as: DeleteAccountResponse.self)
+        signOut()
+    }
+
+    private struct DeleteAccountResponse: Decodable { var deleted: Bool }
+
     // MARK: - Exchange
 
     private struct LoginResponse: Decodable {

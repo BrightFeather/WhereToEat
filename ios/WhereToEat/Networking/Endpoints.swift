@@ -26,6 +26,7 @@ enum Endpoint {
 
     // User — anonymous device id is attached as X-User-Id by APIClient
     case userEnsure
+    case userDeleteAccount
     case userReservationsList
     case userReservationCreate(body: [String: Any])
     case userReservationDelete(id: String)
@@ -47,7 +48,7 @@ enum Endpoint {
         case .importXhs: return "/api/restaurants/import-xhs"
         case .submitFeedback: return "/api/feedback"
         case .authLogin: return "/api/auth/login"
-        case .userEnsure: return "/api/user/ensure"
+        case .userEnsure, .userDeleteAccount: return "/api/user/ensure"
         case .userReservationsList, .userReservationCreate: return "/api/user/reservations"
         case .userReservationDelete(let id): return "/api/user/reservations/\(id)"
         case .userFavoritesList, .userFavoriteAdd, .userFavoriteRemove: return "/api/user/favorites"
@@ -66,7 +67,7 @@ enum Endpoint {
             return "PATCH"
         case .importXhs, .authLogin, .userEnsure, .userReservationCreate, .userFavoriteAdd, .userBlockAdd, .submitFeedback:
             return "POST"
-        case .userReservationDelete, .userFavoriteRemove, .userBlockRemove:
+        case .userReservationDelete, .userFavoriteRemove, .userBlockRemove, .userDeleteAccount:
             return "DELETE"
         }
     }

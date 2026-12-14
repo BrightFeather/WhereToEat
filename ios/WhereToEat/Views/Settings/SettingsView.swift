@@ -7,6 +7,9 @@ struct SettingsView: View {
     @EnvironmentObject private var locationService: LocationService
     @ObservedObject private var weekly = WeeklyRestaurantService.shared
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .light
+    @State private var showDeleteConfirmation = false
+    @State private var isDeletingAccount = false
+    @State private var deleteError: String?
 
     var body: some View {
         Form {
@@ -159,6 +162,38 @@ struct SettingsView: View {
         .background(WarmGradientBackground().ignoresSafeArea())
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.large)
+        .confirmationDialog(
+            "Delete your account?",
+            isPresented: $showDeleteConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Account", role: .destructive) {
+                Task { await deleteAccount() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes your reservations, saved list, and blocked restaurants from our servers. This can't be undone.")
+        }
+        .alert("Couldn't Delete Account", isPresented: Binding(
+            get: { deleteError != nil },
+            set: { if !$0 { deleteError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deleteError ?? "")
+        }
+    }
+
+    @MainActor
+    private func deleteAccount() async {
+        isDeletingAccount = true
+        defer { isDeletingAccount = false }
+        do {
+            try await auth.deleteAccount()
+            authGateDismissed = false
+        } catch {
+            deleteError = error.localizedDescription
+        }
     }
 
     private static let citySubtitles = ["nyc": "5 boroughs", "bay": "SF & the Bay", "la": "LA & Orange County"]
@@ -219,6 +254,19 @@ struct SettingsView: View {
                 authGateDismissed = false
             } label: {
                 Label("Sign in with Apple or Google", systemImage: "person.crop.circle.badge.plus")
+            }
+        }
+
+        if isDeletingAccount {
+            HStack {
+                ProgressView()
+                Text("Deleting…").foregroundColor(.secondary)
+            }
+        } else {
+            Button(role: .destructive) {
+                showDeleteConfirmation = true
+            } label: {
+                Label("Delete Account", systemImage: "trash")
             }
         }
     }
